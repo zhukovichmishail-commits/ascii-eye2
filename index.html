@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Living ASCII Eye</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%; margin: 0; overflow: hidden;
+    background: #050505;
+  }
+  body {
+    display: grid; place-items: center;
+    cursor: crosshair;
+    -webkit-tap-highlight-color: transparent;
+  }
+  canvas {
+    display: block;
+    width: 100vw; height: 100vh;
+    background: #050505;
+  }
+</style>
+</head>
+<body>
+<canvas id="eye" aria-label="Анимированный человеческий глаз, нарисованный ASCII-символами"></canvas>
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("eye");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  const BG = "#050505";
+
+  // Разрешённые символы: )(;:/-.,?!’@“& и пробел.
+  const GLYPHS = {
+    heavy: ["@", "&", "?", ";", ":"],
+    medium: ["(", ")", "/", "!", "’", "“"],
+    light: [".", ",", "-"]
+  };
+
+  const state = {
+    width: 0, height: 0, cols: 0, rows: 0,
+    cellW: 8, cellH: 13,
+    pointerX: 0, pointerY: 0,
+    gazeX: 0, gazeY: 0,
+    targetX: 0, targetY: 0,
+    mouseSpeed: 0,
+    pupilPulse: 0,
+    blink: 0, blinkFrom: 0, blinkTo: 0,
+    nextBlink: 0,
+    lastTime: 0,
+    heartbeat: 0,
+    reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  };
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (a, b, x) => {
+    const t = clamp((x - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const fract = x => x - Math.floor(x);
+
+  // Стабильный шум без внешних библиотек и без мерцания случайных пикселей.
+  function hash(x, y, seed = 0) {
+    return fract(Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453);
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    state.width = window.innerWidth;
+    state.height = window.innerHeight;
+
+    // Символы рисуются в логической сетке: это сохраняет чёткость и скорость.
+    state.cellW = 8;
+    state.cellH = 13;
+    state.cols = Math.max(70, Math.floor(state.width / state.cellW));
+    state.rows = Math.max(40, Math.floor(state.height / state.cellH));
+
+    canvas.width = Math.floor(state.width * dpr);
+    canvas.height = Math.floor(state.height * dpr);
+    canvas.style.width = state.width + "px";
+    canvas.style.height = state.height + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  }
+
+  function scheduleBlink(now) {
+    state.nextBlink = now + (3000 + Math.random() * 4000);
+  }
+
+  function triggerBlink() {
+    if (state.blink < 0.12) {
+      state.blinkFrom = state.blink;
+      state.blinkTo = 1;
+      state.blinkStart = performance.now();
+      state.blinkDuration = 105;
+      state.isBlinking = true;
+    }
+  }
+
+  function pointerMove(event) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width;
+    const y = (event.clientY - rect.top) / rect.height;
+    const dx = x - state.pointerX;
+    const dy = y - state.pointerY;
+    state.mouseSpeed = Math.min(1, Math.hypot(dx, dy) * 16);
+    state.pointerX = x;
+    state.pointerY = y;
+
+    // Взгляд ограничен анатомическим диапазоном глазницы.
+    state.targetX = clamp((x - 0.5) * 2, -1, 1) * 0.17;
+    state.targetY = clamp((y - 0.5) * 2, -1, 1) * 0.105;
+  }
+
+  canvas.addEventListener("pointermove", pointerMove, { passive: true });
+  canvas.addEventListener("pointerdown", triggerBlink);
+  window.addEventListener("keydown", event => {
+    if (event.code === "Space" || event.code === "Enter") triggerBlink();
+  });
+  window.addEventListener("resize", resize, { passive: true });
+
+  function pick(list, x, y, seed) {
+    return list[Math.floor(hash(x, y, seed) * list.length)];
+  }
+
+  function render(now) {
+    const dt = Math.min(40, now - (state.lastTime || now));
+    state.lastTime = now;
+    const t = now * 0.001;
+
+    if (!state.reducedMotion) {
+      // Инерционное слежение плюс почти незаметные фиксационные микросаккады.
+      const microX = Math.sin(t * 8.1) * 0.003 + Math.sin(t * 17.3) * 0.0015;
+      const microY = Math.cos(t * 7.4) * 0.0025;
+      state.gazeX = lerp(state.gazeX, state.targetX + microX, 0.085);
+      state.gazeY = lerp(state.gazeY, state.targetY + microY, 0.085);
+      state.mouseSpeed = lerp(state.mouseSpeed, 0, 0.045);
+    } else {
+      state.gazeX = lerp(state.gazeX, state.targetX, 0.06);
+      state.gazeY = lerp(state.gazeY, state.targetY, 0.06);
+    }
+
+    // Небольшое изменение диаметра зрачка при движении и спокойном «дыхании».
+    const pulse = 0.5 + 0.5 * Math.sin(t * 1.15);
+    state.pupilPulse = 1 + pulse * 0.035 + state.mouseSpeed * 0.035;
+    state.heartbeat = 0.5 + 0.5 * Math.sin(t * Math.PI * 1.65);
+
+    if (!state.nextBlink) scheduleBlink(now);
+    if (now >= state.nextBlink && !state.isBlinking) triggerBlink();
+
+    if (state.isBlinking) {
+      const p = clamp((now - state.blinkStart) / state.blinkDuration, 0, 1);
+      // Быстрое закрытие, чуть более мягкое открытие.
+      const close = p < 0.42 ? smoothstep(0, 0.42, p) : 1 - smoothstep(0.42, 1, p);
+      state.blink = close;
+      if (p >= 1) {
+        state.blink = 0;
+        state.isBlinking = false;
+        scheduleBlink(now);
+      }
+    }
+
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, state.width, state.height);
+
+    const cols = state.cols;
+    const rows = state.rows;
+    const cw = state.width / cols;
+    const ch = state.height / rows;
+
+    // Глаз занимает большую часть экрана, но сохраняет пропорции на телефоне.
+    const aspect = state.width / state.height;
+    const eyeW = Math.min(state.width * 0.79, state.height * (aspect < 0.9 ? 1.55 : 2.05));
+    const eyeH = eyeW * 0.39;
+    const cx = state.width * 0.5;
+    const cy = state.height * 0.51;
+    const blinkOpen = 1 - state.blink * 0.985;
+
+    const irisBaseX = cx + state.gazeX * eyeW * 0.34;
+    const irisBaseY = cy + state.gazeY * eyeH * 0.48;
+    const irisRX = eyeH * 0.345;
+    const irisRY = irisRX * (1 - Math.abs(state.gazeX) * 0.20);
+    const pupilR = irisRX * 0.43 * state.pupilPulse;
+
+    ctx.font = `${Math.max(8, Math.min(13, ch * 0.92))}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+
+    for (let j = 0; j < rows; j++) {
+      const py = (j + 0.5) * ch;
+      for (let i = 0; i < cols; i++) {
+        const px = (i + 0.5) * cw;
+        const nx = (px - cx) / (eyeW * 0.5);
+        const ny = (py - cy) / (eyeH * 0.5);
+
+        // Миндалевидная глазная щель с более острыми уголками.
+        const edgeShape = Math.sqrt(Math.max(0, 1 - nx * nx));
+        const upper = 0.43 * edgeShape * (0.92 + 0.08 * -nx);
+        const lower = -0.39 * edgeShape * (0.94 + 0.06 * nx);
+        const top = upper * blinkOpen;
+        const bottom = lower * blinkOpen;
+        const inEye = Math.abs(nx) < 1 && ny <= top && ny >= bottom;
+
+        const distLid = Math.min(Math.abs(ny - top), Math.abs(ny - bottom));
+        const nearLid = Math.abs(nx) < 1.04 && distLid < 0.055 && blinkOpen > 0.025;
+        const outsideLid = !inEye && Math.abs(nx) < 1.08 &&
+          ((ny > top && ny < top + 0.18) || (ny < bottom && ny > bottom - 0.14));
+
+        let glyph = " ";
+        let color = BG;
+
+        if (inEye && blinkOpen > 0.035) {
+          const dx = (px - irisBaseX) / irisRX;
+          const dy = (py - irisBaseY) / irisRY;
+          const r = Math.sqrt(dx * dx + dy * dy);
+          const angle = Math.atan2(dy, dx);
+          const irisNoise = hash(i, j, 4);
+          const fiber = Math.sin(angle * 37 + r * 19) * 0.5 +
+                        Math.sin(angle * 71 - r * 13) * 0.25 +
+                        (irisNoise - 0.5) * 0.32;
+
+          // Радужка: сланцево-шалфейная периферия и золотистое кольцо у зрачка.
+          if (r < 1.02) {
+            if (r < pupilR / irisRX) {
+              glyph = pick(GLYPHS.heavy, i, j, 1);
+              color = "#030303";
+            } else {
+              const innerRing = smoothstep(0.62, 0.83, r) * (1 - smoothstep(1.0, 1.06, r));
+              const gold = smoothstep(0.43, 0.56, r) * (1 - smoothstep(0.70, 0.79, r));
+              const radial = 0.5 + 0.5 * fiber;
+              if (gold > 0.2) {
+                color = radial > 0.52 ? "#a89a56" : "#817746";
+              } else if (r > 0.82) {
+                color = radial > 0.55 ? "#55615d" : "#3f4b47";
+              } else {
+                color = radial > 0.55 ? "#9fa893" : (radial > 0.35 ? "#7d8a7e" : "#65736b");
+              }
+              glyph = r > 0.87
+                ? pick(GLYPHS.medium, i, j, 7)
+                : (radial > 0.56 ? pick(GLYPHS.medium, i, j, 8) : pick(GLYPHS.heavy, i, j, 9));
+              if (innerRing > 0.5 && hash(i, j, 12) > 0.55) glyph = pick(GLYPHS.medium, i, j, 13);
+            }
+          } else {
+            // Склера: светлее в центре, темнее у краёв и под веками.
+            const sphere = Math.sqrt(nx * nx * 0.72 + ny * ny * 1.1);
+            const centerLight = 1 - smoothstep(0.18, 1.1, sphere);
+            const corner = Math.pow(Math.abs(nx), 2.5);
+            const vesselPulse = 0.88 + state.heartbeat * 0.12;
+            const vesselNoise = hash(i, j, 21);
+            const vesselLine = (Math.sin(nx * 42 + ny * 23 + Math.sin(ny * 12)) +
+                                Math.sin(nx * 67 - ny * 31)) * 0.5;
+            const isVessel = corner > 0.43 && vesselNoise > 0.78 &&
+                             Math.abs(vesselLine) < 0.16 && hash(i, j, 25) > 0.36;
+
+            if (isVessel) {
+              color = vesselNoise > 0.91 ? "#d11a2a" : `rgba(130, 12, 25, ${vesselPulse})`;
+              glyph = pick(GLYPHS.medium, i, j, 26);
+            } else if (corner > 0.58 && vesselNoise > 0.62) {
+              color = "#5a0000";
+              glyph = pick(GLYPHS.light, i, j, 27);
+            } else {
+              const shade = 0.42 + centerLight * 0.42 - corner * 0.20 - Math.abs(ny) * 0.12;
+              if (shade > 0.64) {
+                color = "#c9cbc5";
+                glyph = pick(GLYPHS.light, i, j, 31);
+              } else if (shade > 0.48) {
+                color = "#929991";
+                glyph = pick(GLYPHS.light, i, j, 32);
+              } else {
+                color = "#59615d";
+                glyph = pick(GLYPHS.medium, i, j, 33);
+              }
+            }
+          }
+
+          // Редкие влажные блики на роговице, слегка смещённые вместе со взглядом.
+          const hx = (px - (irisBaseX - irisRX * 0.31)) / (irisRX * 0.16);
+          const hy = (py - (irisBaseY - irisRY * 0.35)) / (irisRY * 0.13);
+          if (hx * hx + hy * hy < 1.1 && hash(i, j, 44) > 0.36) {
+            glyph = pick(GLYPHS.light, i, j, 45);
+            color = "#f0f0e8";
+          }
+          if (nearLid) {
+            color = "#3c3430";
+            glyph = pick(GLYPHS.medium, i, j, 48);
+          }
+        } else if (outsideLid || (Math.abs(nx) < 1.12 && Math.abs(ny) < 0.66 && blinkOpen < 0.18)) {
+          const lidWeight = Math.max(0, 1 - Math.abs(nx));
+          color = ny > 0 ? "#493c38" : "#332c2a";
+          glyph = pick(GLYPHS.medium, i, j, 51);
+          if (hash(i, j, 53) > 0.78) {
+            color = "#75645b";
+            glyph = pick(GLYPHS.heavy, i, j, 54);
+          }
+        }
+
+        // Контур века и отдельные короткие ресницы.
+        if (Math.abs(nx) < 1.06 && blinkOpen > 0.08) {
+          const lidY = ny >= 0 ? top : bottom;
+          const lineDist = Math.abs(ny - lidY);
+          if (lineDist < 0.018 && Math.abs(nx) < 0.99) {
+            color = "#b0a49a";
+            glyph = nx < 0 ? "/" : (nx > 0.3 ? ")" : "(");
+          }
+          const lashZone = ny > top && ny < top + 0.12;
+          const lashPattern = Math.sin(nx * 92 + hash(i, j, 60) * 3);
+          if (lashZone && lashPattern > 0.86 && hash(i, j, 61) > 0.62) {
+            color = "#81736b";
+            glyph = nx < 0 ? "/" : ")";
+          }
+        }
+
+        if (glyph !== " ") {
+          ctx.fillStyle = color;
+          ctx.fillText(glyph, px, py);
+        }
+      }
+    }
+
+    requestAnimationFrame(render);
+  }
+
+  resize();
+  state.pointerX = 0.5;
+  state.pointerY = 0.5;
+  scheduleBlink(performance.now());
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>
